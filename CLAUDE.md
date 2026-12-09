@@ -8,7 +8,7 @@ MCP server (TypeScript, ESM, Express 5, `@modelcontextprotocol/sdk`) that genera
 
 - `npm run dev`: run with tsx
 - `npm run build` / `npm start`: compile to `dist/` and run
-- `npm run typecheck`
+- `npm run typecheck` (CI job `ci` runs typecheck, build and tests)
 - `npm test`: unit tests plus fixture-based browser tests. The browser tests skip if Playwright Chromium is missing. When the default cache is read-only, set `PLAYWRIGHT_BROWSERS_PATH`.
 - `npm run login` (`-- --check`): manual chatgpt.com login with the persistent profile. The server must be stopped first.
 - `npm run selfheal` (`SELFHEAL_DRY_RUN=true`): codex repair of the scraper in a throwaway clone; live smoke test, auto-merge and deploy (docs/selfheal.md)
@@ -47,3 +47,29 @@ Standalone on Debian/Ubuntu under systemd (no Docker), with an authenticated sel
 
 - `scripts/update.sh` restarts the service via `sudo -n systemctl restart`; the systemd unit deliberately omits `NoNewPrivileges=true` to keep that working (see `deploy/sudoers.chatgpt-imagegen-mcp`).
 - `npm run selfheal` needs a `codex` binary and pushes/merges/deploys on success when `SELFHEAL_AUTO_MERGE`/`SELFHEAL_AUTO_UPDATE` are enabled — never run it casually against `main`.
+
+## Git workflow
+
+```
+feat/* ─┐
+fix/*  ─┴─► development ──(release PR)──► main
+                            hotfix/* ───► main
+```
+
+- `main` holds released code; `development` is the integration branch and the default branch.
+  Both are protected: no deletion, no force push, no direct commits. Changes land only through
+  PRs with green CI.
+- New work: branch from `development` as `feat/<topic>` or `fix/<topic>` and open the PR against
+  `development`. This also applies to Claude Code worktrees and cloud sessions: never use
+  `claude/*` or other prefixes, and never target `main` from a feature branch.
+- Urgent production fix: branch from `main` as `hotfix/<topic>` and open the PR against `main`.
+  CI merges `main` back into `development` afterwards.
+- Release: PR from `development` to `main`, merged with a merge commit (no squash or rebase).
+- Head branches are deleted automatically after the merge.
+- CI (`.github/workflows/ci.yml`, job `ci`) runs lint, tests and build on every push to every
+  branch and on every PR. It must pass before merging.
+- Versioning is automatic (`.github/workflows/version.yml`), `X.Y.Z` starting at `1.0.0`:
+  a merge into `development` bumps Z; `development` → `main` bumps Y and resets Z; `hotfix/*` →
+  `main` bumps Z. Every bump on `main` is tagged `vX.Y.Z`. X is only bumped by hand, in a PR that
+  edits the files listed in `.github/version-files`. Never change the version otherwise, and leave
+  `version-bot` commits alone.
