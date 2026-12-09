@@ -1,13 +1,11 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [development, main]
   push:
-    branches: [development, main]
+  pull_request:
 
 jobs:
-  test:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +20,9 @@ jobs:
       # No linter/formatter is configured: typecheck is the only static check.
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Build
+        run: npm run build
 
       - name: Test
         run: npm test
