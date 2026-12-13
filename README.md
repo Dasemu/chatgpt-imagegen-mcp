@@ -10,11 +10,18 @@ It uses the same submit + poll contract as media-mcp: `generate_image` returns a
 |---|---|
 | `who_am_i` | Model, accepted arguments, delivery options, queue/session state |
 | `generate_image` | Queue a generation (`model: "chatgpt-web"`, `arguments: [{name, value}]`) |
-| `query_tasks` | Poll status; `COMPLETED` returns `outputs[]` with `publicUrl`, `downloadUrl`, optional `base64` |
+| `query_tasks` | Poll status; `COMPLETED` returns `outputs[]` with `publicUrl`, `downloadUrl`, optional `base64`; `include_image: true` also returns the images as MCP image content for visual checks |
+| `save_reference` | Keep an image (a completed generation or a public https URL) under a name that never expires |
+| `list_references` / `delete_reference` | Manage saved references |
 | `check_session` | Verify that the browser profile is logged in |
 | `get_usage` | Counters, queue length, circuit-breaker state |
 
-Arguments for `generate_image`: `prompt` (required), `aspect_ratio` (`auto`, `1:1`, `16:9`, `9:16`, ...), `image_count` (1-4), and `reference_images`, an array of `{generation_id, index?}` or `{base64, mime_type}`.
+Arguments for `generate_image`: `prompt` (required), `aspect_ratio` (`auto`, `1:1`, `16:9`, `9:16`, ...), `image_count` (1-4), and `reference_images`, an array of up to 4 of:
+
+- `{reference: "<name>"}`: a reference saved with `save_reference`. Use this for brand or style images: generations are purged after `MEDIA_RETENTION_HOURS`, saved references are not.
+- `{url: "https://..."}`: a public PNG, JPEG or WebP image, downloaded when the job is submitted (max 20 MiB, 30 s; `http://` only with `ALLOW_HTTP_REFERENCE_URLS=true`).
+- `{generation_id, index?}`: an output of a previous generation that has not expired yet.
+- `{base64, mime_type}`: inline bytes (avoid for large images: they go through the client's context).
 
 ```json
 {

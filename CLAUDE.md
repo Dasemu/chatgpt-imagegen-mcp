@@ -23,6 +23,7 @@ See [docs/architecture.md](docs/architecture.md) for the generation flow and lin
 - `src/jobs.ts`: serial queue, pacing, circuit breaker
 - `src/chatgpt/`: `selectors.ts` (the only DOM knowledge), `client.ts` (page operations), `provider.ts` (one image per new chat), `browser.ts` (persistent context), `prompts.ts`
 - `src/media.ts`, `src/public-media.ts`: disk storage, manifests, HMAC URLs
+- `src/references.ts`: saved references (`MEDIA_DIR/references/`, never purged) and reference download by URL
 - `src/update.ts`, `scripts/update.sh`: authenticated self-update
 - `src/selfheal.ts`, `scripts/selfheal.sh`, `scripts/selfheal/` (prompt, Playwright + playwright-stealth inspector): codex self-heal
 - `test/fixtures/`: reduced chatgpt.com DOM used by `test/client.test.ts`
@@ -38,6 +39,7 @@ See [docs/architecture.md](docs/architecture.md) for the generation flow and lin
 
 - No linter or formatter is configured; `npm run typecheck` is the only static check. The `.claude/settings.json` hooks run it on edited `.ts` files and, together with `npm test`, on Stop.
 - Edit `.env.example` whenever the code gains or loses an environment variable.
+- CI can also be started by hand (`workflow_dispatch`), but a manual run is not linked to the PR and does not satisfy the required `ci` check of the branch rules: only `push`/`pull_request` runs do.
 
 ## Deployment
 
