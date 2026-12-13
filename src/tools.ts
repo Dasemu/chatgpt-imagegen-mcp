@@ -4,9 +4,14 @@ import { MODEL, normalizeArguments, resolveModel } from "./arguments.js";
 import type { JobManager } from "./jobs.js";
 import { maxInlineBytes, outputExists, outputPayload } from "./media.js";
 import { publicMediaTtlSeconds } from "./public-media.js";
+import { readFile } from "node:fs/promises";
+import { deleteReference, fetchImageFromUrl, listReferences, saveReference } from "./references.js";
+import { generationWasPurged, loadPersistedJob } from "./media.js";
 
 const taskTraceIdSchema = z.string().uuid().optional().describe("Optional UUID used to group related calls.");
 const referenceImageSchema = z.union([
+  z.object({ reference: z.string().min(1).describe("Name of a reference saved with save_reference (never expires)") }),
+  z.object({ url: z.string().url().describe("Public https URL of a PNG, JPEG or WebP image") }),
   z.object({ generation_id: z.string().uuid(), index: z.number().int().min(0).optional() }),
   z.object({ base64: z.string().min(1), mime_type: z.enum(["image/png", "image/jpeg", "image/webp"]) }),
 ]);
@@ -28,6 +33,8 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     workflow: "generate_image returns a generationId immediately; poll query_tasks every 10-20 s. Jobs run one at a time and each image takes roughly 1-3 minutes plus queue time.",
     resultDelivery: {
       default: "outputs[].publicUrl (HMAC-signed, no credentials needed)",
+      imageContent: "query_tasks with include_image=true returns the images as MCP image content for visual checks",
+      savedReferences: "save_reference keeps a brand/style image under a name that never expires; use reference_images [{reference}]",
       publicUrlTtlSeconds: publicMediaTtlSeconds(),
       inlineBase64: `query_tasks with include_base64=true, up to ${Math.floor(maxInlineBytes / 1024 / 1024)} MiB`,
     },
@@ -54,8 +61,9 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
   server.tool("query_tasks", "Poll an image generation. COMPLETED results include outputs[].publicUrl (expiring signed URL) that can be passed to other tools directly.", {
     generationId: z.string().uuid(),
     taskTraceId: taskTraceIdSchema,
-    include_base64: z.boolean().default(false).describe("Default false. Set true only when the image bytes are needed inline."),
-  }, async ({ generationId, taskTraceId, include_base64 }) => {
+    include_base64: z.boolean().default(false).describe("Default false. Set true only when the image bytes are needed inline as text."),
+    include_image: z.boolean().default(false).describe("Set true to also return the generated images as MCP image content, so the client can look at them directly (quality check) without decoding base64."),
+  }, async ({ generationId, taskTraceId, include_base64, include_image }) => {
     const job = jobs.get(generationId);
     if (!job) return jsonResult({ generationId, status: "FAILED", error: { code: "JOB_NOT_FOUND", message: "Unknown or expired generationId", retryable: false } }, true);
     if (taskTraceId && job.taskTraceId && taskTraceId !== job.taskTraceId) {
@@ -72,9 +80,56 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
         return jsonResult({ ...payload, status: "FAILED", error: { code: "MEDIA_EXPIRED", message: "Generated media is no longer available", retryable: false } }, true);
       }
       payload.outputs = await outputPayload(job.outputs, publicBaseUrl, include_base64);
+      if (include_image) {
+        const images: ImageContent[] = [];
+        for (const output of job.outputs) {
+          if (output.sizeBytes > maxImageContentBytes) {
+            payload.imageContentSkipped = `output ${output.index} is larger than ${maxImageContentBytes} bytes; use publicUrl`;
+            continue;
+          }
+          images.push({ type: "image", data: (await readFile(output.path)).toString("base64"), mimeType: output.mimeType });
+        }
+        return { content: [{ type: "text", text: JSON.stringify(payload) }, ...images] };
+      }
     }
     return jsonResult(payload, job.status === "FAILED");
   });
+
+  server.tool("save_reference", "Save an image as a named reference that never expires (unlike generations, which are purged after MEDIA_RETENTION_HOURS). Use it for brand/style images, then pass reference_images [{reference: \"<name>\"}]. Source: a completed generation ({generation_id, index}) or a public https image URL.", {
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).describe("Stable name, e.g. brand-style"),
+    generation_id: z.string().uuid().optional(),
+    index: z.number().int().min(0).default(0),
+    url: z.string().url().optional(),
+    description: z.string().max(500).optional(),
+    replace: z.boolean().default(false).describe("Overwrite an existing reference with the same name"),
+  }, async ({ name, generation_id, index, url, description, replace }) => {
+    try {
+      if (Boolean(generation_id) === Boolean(url)) throw new Error("INVALID_REQUEST: pass exactly one of generation_id or url");
+      let buffer: Buffer;
+      let source: string;
+      if (generation_id) {
+        const job = jobs.get(generation_id) ?? await loadPersistedJob(generation_id);
+        if (!job) throw new Error(await generationWasPurged(generation_id) ? "REFERENCE_GENERATION_EXPIRED: that generation has expired" : "REFERENCE_GENERATION_NOT_FOUND: unknown generation_id");
+        const output = job.outputs?.find((candidate) => candidate.index === index);
+        if (job.status !== "COMPLETED" || !output) throw new Error(`REFERENCE_GENERATION_NOT_COMPLETED: generation has status ${job.status} or no output ${index}`);
+        buffer = await readFile(output.path);
+        source = `generation ${generation_id}#${index}`;
+      } else {
+        buffer = await fetchImageFromUrl(url!);
+        source = `url ${new URL(url!).host}`;
+      }
+      const saved = await saveReference(name, buffer, { source, description, replace });
+      return jsonResult({ saved: { ...saved } });
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+
+  server.tool("list_references", "List saved references (name, size, dimensions, sha256, source).", {}, async () => jsonResult({ references: await listReferences() }));
+
+  server.tool("delete_reference", "Delete a saved reference by name.", {
+    name: z.string().min(1),
+  }, async ({ name }) => jsonResult({ name, deleted: await deleteReference(name) }));
 
   server.tool("check_session", "Open chatgpt.com with the server's browser profile and report whether it is logged in. Waits for any running generation first.", {
     taskTraceId: taskTraceIdSchema,
@@ -90,6 +145,15 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
   server.tool("get_usage", "Return process-local generation counters, queue length and circuit-breaker state.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => jsonResult({ taskTraceId, ...jobs.usage() }));
+}
+
+type ImageContent = { type: "image"; data: string; mimeType: string };
+const maxImageContentBytes = Math.floor((Number(process.env.MAX_IMAGE_CONTENT_MB) || 4.5) * 1024 * 1024);
+
+function errorResult(error: unknown): ReturnType<typeof jsonResult> {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = message.match(/^([A-Z][A-Z_]+):/)?.[1] ?? "INVALID_REQUEST";
+  return jsonResult({ status: "FAILED", error: { code, message } }, true);
 }
 
 function jsonResult(payload: Record<string, unknown>, isError = false): { content: Array<{ type: "text"; text: string }>; isError?: boolean } {

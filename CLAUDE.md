@@ -23,6 +23,7 @@ See [docs/architecture.md](docs/architecture.md) for the generation flow and lin
 - `src/jobs.ts`: serial queue, pacing, circuit breaker
 - `src/chatgpt/`: `selectors.ts` (the only DOM knowledge), `client.ts` (page operations), `provider.ts` (one image per new chat), `browser.ts` (persistent context), `prompts.ts`
 - `src/media.ts`, `src/public-media.ts`: disk storage, manifests, HMAC URLs
+- `src/references.ts`: saved references (`MEDIA_DIR/references/`, never purged) and reference download by URL
 - `src/update.ts`, `scripts/update.sh`: authenticated self-update
 - `src/selfheal.ts`, `scripts/selfheal.sh`, `scripts/selfheal/` (prompt, Playwright + playwright-stealth inspector): codex self-heal
 - `test/fixtures/`: reduced chatgpt.com DOM used by `test/client.test.ts`

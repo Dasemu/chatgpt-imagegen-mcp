@@ -6,6 +6,8 @@ import type { ImageProvider } from "./chatgpt/provider.js";
 import { audit, auditError } from "./log.js";
 import type { SelfHealer } from "./selfheal.js";
 import { generationWasPurged, loadPersistedJob, loadPersistedJobs, outputExists, persistCompletedJob, purgeGeneration } from "./media.js";
+import { fetchImageFromUrl, loadReferenceImage } from "./references.js";
+import { sniffImageMime } from "./image.js";
 import type { GenerationJob, InlineReferenceImage, JobError, ReferenceImage } from "./types.js";
 
 export { toJobError };
@@ -276,6 +278,14 @@ export class JobManager {
       if ("base64" in reference) {
         aggregateBytes += Math.floor(reference.base64.length * 3 / 4);
         resolved.push(reference);
+      } else if ("reference" in reference) {
+        const { meta, image } = await loadReferenceImage(reference.reference);
+        aggregateBytes += meta.sizeBytes;
+        resolved.push(image);
+      } else if ("url" in reference) {
+        const buffer = await fetchImageFromUrl(reference.url);
+        aggregateBytes += buffer.length;
+        resolved.push({ base64: buffer.toString("base64"), mime_type: sniffImageMime(buffer)! });
       } else {
         const label = `reference_images[${position}] generation_id ${reference.generation_id}`;
         let source = this.jobs.get(reference.generation_id) ?? await loadPersistedJob(reference.generation_id);
