@@ -39,6 +39,7 @@ See [docs/architecture.md](docs/architecture.md) for the generation flow and lin
 
 - No linter or formatter is configured; `npm run typecheck` is the only static check. The `.claude/settings.json` hooks run it on edited `.ts` files and, together with `npm test`, on Stop.
 - Edit `.env.example` whenever the code gains or loses an environment variable.
+- CI can also be started by hand (`workflow_dispatch`), but a manual run is not linked to the PR and does not satisfy the required `ci` check of the branch rules: only `push`/`pull_request` runs do.
 
 ## Deployment
 
