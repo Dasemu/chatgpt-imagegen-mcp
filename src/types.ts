@@ -28,7 +28,17 @@ export interface GenerationReferenceImage {
   index: number;
 }
 
-export type ReferenceImage = InlineReferenceImage | GenerationReferenceImage;
+/** A reference saved with save_reference; never expires. */
+export interface NamedReferenceImage {
+  reference: string;
+}
+
+/** A reference downloaded from a public https URL when the job is submitted. */
+export interface UrlReferenceImage {
+  url: string;
+}
+
+export type ReferenceImage = InlineReferenceImage | GenerationReferenceImage | NamedReferenceImage | UrlReferenceImage;
 
 export interface ImageRequest {
   prompt: string;

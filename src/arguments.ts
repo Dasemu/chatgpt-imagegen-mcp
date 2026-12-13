@@ -1,6 +1,6 @@
 import { ASPECT_RATIOS } from "./chatgpt/prompts.js";
 import { sniffImageMime } from "./image.js";
-import type { GenerationReferenceImage, InlineReferenceImage, ReferenceImage, ToolArgument } from "./types.js";
+import type { GenerationReferenceImage, InlineReferenceImage, NamedReferenceImage, ReferenceImage, ToolArgument, UrlReferenceImage } from "./types.js";
 
 export const MODEL = {
   name: "chatgpt-web",
@@ -10,7 +10,7 @@ export const MODEL = {
     { name: "prompt", required: true, description: "Image description, any language. Max 8000 characters." },
     { name: "aspect_ratio", required: false, default: "auto", allowedValues: [...ASPECT_RATIOS], description: "Requested in the prompt; ChatGPT honours it best-effort. 'auto' lets the model choose." },
     { name: "image_count", required: false, default: 1, minimum: 1, maximum: 4, description: "Number of images, each generated sequentially in its own chat." },
-    { name: "reference_images", required: false, maximumItems: 4, format: "array of {generation_id, index?} or {base64, mime_type}", description: "Images uploaded to the chat as references (PNG, JPEG or WebP)." },
+    { name: "reference_images", required: false, maximumItems: 4, format: "array of {reference} (saved with save_reference, never expires), {url} (public https image), {generation_id, index?} or {base64, mime_type}", description: "Images uploaded to the chat as references (PNG, JPEG or WebP). Prefer {reference} for brand/style images and {url} for images from other servers; avoid base64." },
   ],
 } as const;
 
@@ -57,12 +57,26 @@ export function normalizeArguments(input: ToolArgument[]): NormalizedArguments {
 
 function normalizeReferenceImages(input: unknown): ReferenceImage[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 4) {
-    throw new Error("'reference_images' must be an array of 1 to 4 {base64, mime_type} or {generation_id, index?} objects");
+    throw new Error("'reference_images' must be an array of 1 to 4 {reference}, {url}, {generation_id, index?} or {base64, mime_type} objects");
   }
   const maxPerImageBytes = 20 * 1024 * 1024;
   return input.map((value, position): ReferenceImage => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`reference_images[${position}] must be an object`);
     const record = value as Record<string, unknown>;
+    const kinds = ["reference", "url", "generation_id", "base64"].filter((key) => Object.hasOwn(record, key));
+    if (kinds.length > 1 && (kinds.includes("reference") || kinds.includes("url"))) throw new Error(`reference_images[${position}] must use exactly one of reference, url, generation_id or base64`);
+    if (Object.hasOwn(record, "reference")) {
+      if (Object.keys(record).length !== 1 || typeof record.reference !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(record.reference)) {
+        throw new Error(`reference_images[${position}].reference must be the name of a saved reference (lowercase letters, digits, - and _)`);
+      }
+      return { reference: record.reference } satisfies NamedReferenceImage;
+    }
+    if (Object.hasOwn(record, "url")) {
+      if (Object.keys(record).length !== 1 || typeof record.url !== "string" || !/^https?:\/\//i.test(record.url)) {
+        throw new Error(`reference_images[${position}].url must be an http(s) URL`);
+      }
+      return { url: record.url } satisfies UrlReferenceImage;
+    }
     const hasInline = Object.hasOwn(record, "base64") || Object.hasOwn(record, "mime_type");
     const hasGeneration = Object.hasOwn(record, "generation_id") || Object.hasOwn(record, "index");
     if (hasInline && hasGeneration) throw new Error(`reference_images[${position}] must use either {base64, mime_type} or {generation_id, index?}, not both`);
