@@ -53,3 +53,7 @@ Changes from Prospect:
 3. Second call (same arguments + `requestState`): size, digest and image type are checked, the reference is saved and the staged copy deleted.
 
 The server now runs on the MCP TypeScript SDK 2.x (`@modelcontextprotocol/server`) and still answers 2025-era clients statelessly. `MCP_PUBLIC_URL` (falls back to `PUBLIC_BASE_URL`, e.g. `https://host/chatgptimagegen`) must be a host Anthropic approved for the connector; the existing nginx `location /chatgptimagegen/` already forwards `/files/<id>` (no bearer token needed: the id is the credential). `FILE_STAGING_DIR` defaults to `$TMPDIR/mcp-files`.
+
+### Link-based transfers (no extension, no approval)
+
+Claude only uses the extension for connectors from its directory with approved hosts. Any other client can use plain URLs through the same staging area: `create_upload_url()` returns a one-shot `upload_url` (an hour, up to 20 MiB) and an `upload_id`; send the file with `curl -sf -X PUT --data-binary @ref.png '<upload_url>'` and call `claim_uploaded_reference(upload_id, name)`, which saves it as a named reference like `upload_reference`. Downloads need no extension either: `query_tasks` already returns an expiring signed `outputs[].publicUrl`.

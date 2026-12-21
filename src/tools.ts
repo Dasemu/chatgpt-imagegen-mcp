@@ -187,6 +187,30 @@ export function registerTools(server: McpServer, jobs: JobManager, staging: Uplo
     }
   }) as never);
 
+  server.registerTool("create_upload_url", { inputSchema: z.object({}), description: "Get a one-shot URL (valid for an hour, up to 20 MiB) to which a local PNG/JPEG/WebP is sent with a plain HTTP PUT, e.g. `curl -sf -X PUT --data-binary @ref.png '<upload_url>'`, without passing the bytes through the chat. Then call claim_uploaded_reference with the returned upload_id. Works with any client that can run curl; no MCP file transfer support or connector approval needed." }, (async () => {
+    try { return jsonResult(await staging.reserveUpload(maxReferenceUploadBytes)); } catch (error) { return errorResult(error); }
+  }) as never);
+
+  defineTool(server, "claim_uploaded_reference", "Save the image PUT to a create_upload_url URL as a named reference that never expires, then pass reference_images [{reference: \"<name>\"}]. PNG, JPEG or WebP up to 20 MiB.", {
+    upload_id: z.string().min(32).max(128),
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).describe("Stable name, e.g. brand-style"),
+    description: z.string().max(500).optional(),
+    replace: z.boolean().default(false).describe("Overwrite an existing reference with the same name"),
+  }, async ({ upload_id, name, description, replace }) => {
+    try {
+      const staged = await staging.takeUpload(upload_id);
+      try {
+        const saved = await saveReference(name, await readFile(staged), { source: "upload link", description, replace });
+        return jsonResult({ saved: { ...saved } });
+      } finally {
+        await staging.discard(staged);
+      }
+    } catch (error) {
+      if (error instanceof FileTransferRefusal) return jsonResult({ status: "FAILED", error: { code: "UPLOAD_REFUSED", message: error.message } }, true);
+      return errorResult(error);
+    }
+  });
+
   defineTool(server, "list_references", "List saved references (name, size, dimensions, sha256, source).", {}, async () => jsonResult({ references: await listReferences() }));
 
   defineTool(server, "delete_reference", "Delete a saved reference by name.", {

@@ -112,3 +112,16 @@ test("uploads are refused without declaration, over the limit, with the wrong ty
     await writeFile(path.join(staging.dir, "keep"), "x");
   });
 });
+
+test("link-based uploads take any size up to the limit and are single use", async () => {
+  await withStaging(async (staging, put) => {
+    const tooBig = await staging.reserveUpload(8);
+    assert.equal(await put(tooBig.upload_id, Buffer.from("123456789")), 413);
+    const info = await staging.reserveUpload(8);
+    assert.ok(info.upload_url.startsWith("https://mcp.example.com/mcp/gm/files/"));
+    await assert.rejects(staging.takeUpload(info.upload_id), FileTransferRefusal);
+    assert.equal(await put(info.upload_id, Buffer.from("abc")), 200);
+    assert.equal((await readFile(await staging.takeUpload(info.upload_id))).toString(), "abc");
+    await assert.rejects(staging.takeUpload(info.upload_id), FileTransferRefusal);
+  });
+});
