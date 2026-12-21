@@ -10,6 +10,7 @@ It uses the same submit + poll contract as media-mcp: `generate_image` returns a
 |---|---|
 | `who_am_i` | Model, accepted arguments, delivery options, queue/session state |
 | `generate_image` | Queue a generation (`model: "chatgpt-web"`, `arguments: [{name, value}]`) |
+| `get_file` | Offer a completed generation's files to the client as an MCP file download (`io.modelcontextprotocol/files`); see docs/architecture.md |
 | `query_tasks` | Poll status; `COMPLETED` returns `outputs[]` with `publicUrl`, `downloadUrl`, optional `base64`; `include_image: true` also returns the images as MCP image content for visual checks |
 | `save_reference` | Keep an image (a completed generation or a public https URL) under a name that never expires |
 | `list_references` / `delete_reference` | Manage saved references |

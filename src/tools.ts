@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { callDeclaresDownload, downloadResult, downloadTargets, notDeliveredResult } from "./file-transfer.js";
 import { MODEL, normalizeArguments, resolveModel } from "./arguments.js";
 import type { JobManager } from "./jobs.js";
 import { maxInlineBytes, outputExists, outputPayload } from "./media.js";
@@ -93,6 +94,28 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
       }
     }
     return jsonResult(payload, job.status === "FAILED");
+  });
+
+  server.tool("get_file", "Hand a completed generation's file(s) to the client as a file download (MCP file transfers extension). Use after query_tasks reports COMPLETED. Clients without file download support get a message pointing to outputs[].publicUrl instead.", {
+    generationId: z.string().uuid(),
+    index: z.number().int().min(0).optional().describe("Zero-based output index; omit to download every output (max 10)."),
+    taskTraceId: taskTraceIdSchema,
+  }, async ({ generationId, index, taskTraceId }, extra) => {
+    const job = jobs.get(generationId) ?? await loadPersistedJob(generationId);
+    if (!job) return jsonResult({ generationId, status: "FAILED", error: { code: "JOB_NOT_FOUND", message: "Unknown or expired generationId", retryable: false } }, true);
+    if (taskTraceId && job.taskTraceId && taskTraceId !== job.taskTraceId) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "TRACE_ID_MISMATCH", message: "taskTraceId does not match this generation", retryable: false } }, true);
+    }
+    if (job.status !== "COMPLETED" || !job.outputs) {
+      return jsonResult({ generationId, status: job.status, error: { code: "NOT_COMPLETED", message: "The generation has no files yet; poll query_tasks until COMPLETED", retryable: true } }, true);
+    }
+    const selected = index === undefined ? job.outputs : job.outputs.filter((output) => output.index === index);
+    if (selected.length === 0) return jsonResult({ generationId, status: "FAILED", error: { code: "OUTPUT_NOT_FOUND", message: `No output with index ${index}`, retryable: false } }, true);
+    if (!(await Promise.all(selected.map(outputExists))).every(Boolean)) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "MEDIA_EXPIRED", message: "Generated media is no longer available", retryable: false } }, true);
+    }
+    if (!callDeclaresDownload(extra._meta)) return notDeliveredResult(generationId);
+    return downloadResult(downloadTargets(selected, publicBaseUrl, generationId.slice(0, 8)));
   });
 
   server.tool("save_reference", "Save an image as a named reference that never expires (unlike generations, which are purged after MEDIA_RETENTION_HOURS). Use it for brand/style images, then pass reference_images [{reference: \"<name>\"}]. Source: a completed generation ({generation_id, index}) or a public https image URL.", {

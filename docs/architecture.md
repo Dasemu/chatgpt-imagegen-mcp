@@ -34,3 +34,13 @@ Changes from Prospect:
 - Limit and error texts are matched only against error banners and the assistant reply, never against the whole page. The user's prompt is on the page too.
 - The final image is detected by `src` stability, and uploaded references are excluded.
 - A circuit breaker rejects new jobs right away, instead of the queue sleeping for an hour.
+
+
+## File downloads (MCP files extension)
+
+`get_file` hands a completed generation to the client as a file download, following the experimental MCP extension `io.modelcontextprotocol/files` (`downloads` in the result `_meta`). It returns the same HMAC-signed `/public-media/` URL that `query_tasks` exposes, with `size`, base64url SHA-256 and `credentials: "omit"`; the URL is not repeated in the result text.
+
+- The file is only offered when the call itself declares `download` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` (MCP revision 2026-07-28 clients). Other clients get a text result saying no file was delivered, pointing to `outputs[].publicUrl`.
+- Claude only transfers files for connectors added from the Connectors Directory whose file hosts Anthropic approved. The host of `PUBLIC_BASE_URL` must be one of them.
+- With remote-mcp-manager only `/mcp` is proxied, so `PUBLIC_BASE_URL` must point at a host that serves `/public-media/` directly.
+- Uploads (the other half of the extension) are not implemented: they need the 2.x SDK (`input_required` results) and the 1.x SDK in use here cannot return them.
