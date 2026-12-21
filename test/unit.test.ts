@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readlink, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { normalizeArguments, resolveModel } from "../src/arguments.js";
+import { removeForeignProfileLock } from "../src/chatgpt/browser.js";
 import {
   containsAny, decodeDataUri, isProbablyImageUrl, pickGeneratedImage, type ImageCandidate,
 } from "../src/chatgpt/client.js";
@@ -441,5 +442,17 @@ describe("in-server retries", async () => {
     assert.equal(loadChatGptConfig({ CHATGPT_RETRIES: "0" }).retries, 0);
     assert.equal(loadChatGptConfig({ CHATGPT_RETRIES: "4" }).retries, 4);
     assert.equal(loadChatGptConfig({ CHATGPT_RETRY_DELAY_SECONDS: "5" }).retryDelayMs, 5000);
+  });
+});
+
+describe("removeForeignProfileLock", () => {
+  it("removes a lock of another host and keeps one of this host", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "profile-"));
+    const lock = path.join(dir, "SingletonLock");
+    await symlink("my-host-42", lock);
+    await removeForeignProfileLock(dir, "my-host");
+    assert.equal(await readlink(lock), "my-host-42");
+    await removeForeignProfileLock(dir, "new-host");
+    await assert.rejects(readlink(lock), { code: "ENOENT" });
   });
 });
