@@ -1,14 +1,15 @@
 import "dotenv/config";
 import { timingSafeEqual } from "node:crypto";
 import express from "express";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import { ChatGptImageProvider } from "./chatgpt/provider.js";
 import { JobManager } from "./jobs.js";
 import { audit, auditError } from "./log.js";
 import { cleanupOrphanMedia, ensureMediaDir, isOutputFilename, mediaDir, resolvePublicOutput } from "./media.js";
 import { publicMediaSigningConfigured, validatePublicMediaSignature } from "./public-media.js";
 import { SelfHealer } from "./selfheal.js";
+import { filesExtension, UploadStaging } from "./file-transfer.js";
 import { registerTools } from "./tools.js";
 import { registerUpdateRoutes } from "./update.js";
 
@@ -25,9 +26,12 @@ await jobs.restoreCompletedJobs();
 jobs.startCleanup(retentionHours);
 setInterval(() => void orphanCleanup().catch((error) => auditError("orphan_media_cleanup_failed", error)), 15 * 60 * 1000).unref();
 
+const staging = new UploadStaging();
+await staging.init();
+
 function buildServer(): McpServer {
-  const server = new McpServer({ name: "chatgpt-imagegen", version: "0.1.0" });
-  registerTools(server, jobs);
+  const server = new McpServer({ name: "chatgpt-imagegen", version: "0.1.0" }, { extensions: [filesExtension] });
+  registerTools(server, jobs, staging);
   return server;
 }
 
@@ -56,6 +60,9 @@ app.get("/public-media/:filename", async (req, res) => {
 });
 
 registerUpdateRoutes(app);
+// MCP file uploads: the random id in the URL is the credential (single use), so this goes before authenticate.
+app.put("/files/:id", staging.handlePut);
+
 app.use(authenticate);
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "chatgpt-imagegen", publicMediaSigningConfigured: publicMediaSigningConfigured(), ...jobs.status() }));
@@ -69,14 +76,11 @@ app.get("/media/:filename", (req, res) => {
   });
 });
 
+const mcpHandler = toNodeHandler(createMcpHandler(buildServer, { responseMode: "json" }));
 app.post("/mcp", async (req, res) => {
   const started = Date.now();
   try {
-    const server = buildServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => { void transport.close(); void server.close(); });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+    await mcpHandler(req, res, req.body);
     audit("mcp_request", { method: req.body?.method, tool: req.body?.params?.name, durationMs: Date.now() - started, statusCode: res.statusCode });
   } catch (error) {
     auditError("mcp_request_failed", error, { method: req.body?.method, durationMs: Date.now() - started });
