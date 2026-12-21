@@ -1,5 +1,6 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { fromJsonSchema, ProtocolError, ProtocolErrorCode, type McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { callDeclares, downloadResult, downloadTargets, fileArgumentSchema, type FileArgument, FileTransferRefusal, InvalidRequestState, notDeliveredResult, type UploadStaging } from "./file-transfer.js";
 import { MODEL, normalizeArguments, resolveModel } from "./arguments.js";
 import type { JobManager } from "./jobs.js";
 import { maxInlineBytes, outputExists, outputPayload } from "./media.js";
@@ -7,6 +8,22 @@ import { publicMediaTtlSeconds } from "./public-media.js";
 import { readFile } from "node:fs/promises";
 import { deleteReference, fetchImageFromUrl, listReferences, saveReference } from "./references.js";
 import { generationWasPurged, loadPersistedJob } from "./media.js";
+
+const maxReferenceUploadBytes = 20 * 1024 * 1024;
+const uploadedReferenceInput = fromJsonSchema<{ file: FileArgument; name: string; description?: string; replace?: boolean }>({
+  type: "object",
+  properties: {
+    name: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,63}$", description: "Stable name, e.g. brand-style" },
+    file: fileArgumentSchema({ accept: ["image/png", "image/jpeg", "image/webp"], maxSize: maxReferenceUploadBytes, description: "A PNG, JPEG or WebP of up to 20 MiB." }),
+    description: { type: "string", maxLength: 500 },
+    replace: { type: "boolean", default: false, description: "Overwrite an existing reference with the same name" },
+  },
+  required: ["name", "file"],
+} as never);
+
+function defineTool(server: McpServer, name: string, description: string, shape: z.ZodRawShape, callback: (args: any, ctx: ServerContext) => unknown): void {
+  server.registerTool(name, { description, inputSchema: z.object(shape) }, callback as never);
+}
 
 const taskTraceIdSchema = z.string().uuid().optional().describe("Optional UUID used to group related calls.");
 const referenceImageSchema = z.union([
@@ -20,11 +37,11 @@ const argumentsSchema = z.array(z.object({
   value: z.union([z.string(), z.number(), z.boolean(), z.array(referenceImageSchema)]),
 })).describe("List of {name, value} pairs. See who_am_i for the accepted arguments.");
 
-export function registerTools(server: McpServer, jobs: JobManager): void {
+export function registerTools(server: McpServer, jobs: JobManager, staging: UploadStaging): void {
   const retentionHours = Number(process.env.MEDIA_RETENTION_HOURS) || 168;
   const publicBaseUrl = process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${Number(process.env.PORT) || 8088}`;
 
-  server.tool("who_am_i", "Describe the ChatGPT web image backend: model, accepted arguments, queue and session state.", {
+  defineTool(server, "who_am_i", "Describe the ChatGPT web image backend: model, accepted arguments, queue and session state.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => jsonResult({
     service: "ChatGPT Image MCP",
@@ -43,7 +60,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     state: jobs.status(),
   }));
 
-  server.tool("generate_image", "Queue an image generation on chatgpt.com and return a generationId immediately. Poll it with query_tasks.", {
+  defineTool(server, "generate_image", "Queue an image generation on chatgpt.com and return a generationId immediately. Poll it with query_tasks.", {
     model: z.string().min(1).default(MODEL.name).describe(`Use '${MODEL.name}'.`),
     arguments: argumentsSchema,
     taskTraceId: taskTraceIdSchema,
@@ -58,7 +75,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     }
   });
 
-  server.tool("query_tasks", "Poll an image generation. COMPLETED results include outputs[].publicUrl (expiring signed URL) that can be passed to other tools directly.", {
+  defineTool(server, "query_tasks", "Poll an image generation. COMPLETED results include outputs[].publicUrl (expiring signed URL) that can be passed to other tools directly.", {
     generationId: z.string().uuid(),
     taskTraceId: taskTraceIdSchema,
     include_base64: z.boolean().default(false).describe("Default false. Set true only when the image bytes are needed inline as text."),
@@ -95,7 +112,29 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     return jsonResult(payload, job.status === "FAILED");
   });
 
-  server.tool("save_reference", "Save an image as a named reference that never expires (unlike generations, which are purged after MEDIA_RETENTION_HOURS). Use it for brand/style images, then pass reference_images [{reference: \"<name>\"}]. Source: a completed generation ({generation_id, index}) or a public https image URL.", {
+  defineTool(server, "get_file", "Hand a completed generation's file(s) to the client as a file download (MCP file transfers extension). Use after query_tasks reports COMPLETED. Clients without file download support get a message pointing to outputs[].publicUrl instead.", {
+    generationId: z.string().uuid(),
+    index: z.number().int().min(0).optional().describe("Zero-based output index; omit to download every output (max 10)."),
+    taskTraceId: taskTraceIdSchema,
+  }, async ({ generationId, index, taskTraceId }, extra) => {
+    const job = jobs.get(generationId) ?? await loadPersistedJob(generationId);
+    if (!job) return jsonResult({ generationId, status: "FAILED", error: { code: "JOB_NOT_FOUND", message: "Unknown or expired generationId", retryable: false } }, true);
+    if (taskTraceId && job.taskTraceId && taskTraceId !== job.taskTraceId) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "TRACE_ID_MISMATCH", message: "taskTraceId does not match this generation", retryable: false } }, true);
+    }
+    if (job.status !== "COMPLETED" || !job.outputs) {
+      return jsonResult({ generationId, status: job.status, error: { code: "NOT_COMPLETED", message: "The generation has no files yet; poll query_tasks until COMPLETED", retryable: true } }, true);
+    }
+    const selected = index === undefined ? job.outputs : job.outputs.filter((output) => output.index === index);
+    if (selected.length === 0) return jsonResult({ generationId, status: "FAILED", error: { code: "OUTPUT_NOT_FOUND", message: `No output with index ${index}`, retryable: false } }, true);
+    if (!(await Promise.all(selected.map(outputExists))).every(Boolean)) {
+      return jsonResult({ generationId, status: "FAILED", error: { code: "MEDIA_EXPIRED", message: "Generated media is no longer available", retryable: false } }, true);
+    }
+    if (!callDeclares(extra, "download")) return notDeliveredResult(generationId);
+    return downloadResult(downloadTargets(selected, publicBaseUrl, generationId.slice(0, 8)));
+  });
+
+  defineTool(server, "save_reference", "Save an image as a named reference that never expires (unlike generations, which are purged after MEDIA_RETENTION_HOURS). Use it for brand/style images, then pass reference_images [{reference: \"<name>\"}]. Source: a completed generation ({generation_id, index}) or a public https image URL.", {
     name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).describe("Stable name, e.g. brand-style"),
     generation_id: z.string().uuid().optional(),
     index: z.number().int().min(0).default(0),
@@ -125,13 +164,36 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     }
   });
 
-  server.tool("list_references", "List saved references (name, size, dimensions, sha256, source).", {}, async () => jsonResult({ references: await listReferences() }));
+  server.registerTool("upload_reference", { inputSchema: uploadedReferenceInput, annotations: { title: "Upload a reference image", readOnlyHint: false, destructiveHint: true }, description: "Save an image the user attached in Claude (MCP file upload) as a named reference that never expires, then pass reference_images [{reference: \"<name>\"}]. PNG, JPEG or WebP up to 20 MiB. Needs a client with file upload support; otherwise use save_reference with a url or generation." }, (async ({ name, file, description, replace }: { name: string; file: FileArgument; description?: string; replace?: boolean }, ctx: ServerContext) => {
+    try {
+      const args = { name, file, description, replace };
+      const state = ctx.mcpReq.requestState<string>();
+      if (state === undefined) {
+        const pending = await staging.requestUpload(ctx, "upload_reference", args, file, { maxSize: maxReferenceUploadBytes, accept: ["image/png", "image/jpeg", "image/webp"] });
+        if (pending) return pending;
+        return errorResult(new Error("INVALID_REFERENCE: the image is empty"));
+      }
+      const staged = await staging.finishUpload("upload_reference", args, state);
+      try {
+        const saved = await saveReference(name, await readFile(staged), { source: `upload ${file.name ?? file.id}`, description, replace });
+        return jsonResult({ saved: { ...saved } });
+      } finally {
+        await staging.discard(staged);
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequestState) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Invalid or expired requestState");
+      if (error instanceof FileTransferRefusal) return jsonResult({ status: "FAILED", error: { code: "UPLOAD_REFUSED", message: error.message } }, true);
+      return errorResult(error);
+    }
+  }) as never);
 
-  server.tool("delete_reference", "Delete a saved reference by name.", {
+  defineTool(server, "list_references", "List saved references (name, size, dimensions, sha256, source).", {}, async () => jsonResult({ references: await listReferences() }));
+
+  defineTool(server, "delete_reference", "Delete a saved reference by name.", {
     name: z.string().min(1),
   }, async ({ name }) => jsonResult({ name, deleted: await deleteReference(name) }));
 
-  server.tool("check_session", "Open chatgpt.com with the server's browser profile and report whether it is logged in. Waits for any running generation first.", {
+  defineTool(server, "check_session", "Open chatgpt.com with the server's browser profile and report whether it is logged in. Waits for any running generation first.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => {
     try {
@@ -142,7 +204,7 @@ export function registerTools(server: McpServer, jobs: JobManager): void {
     }
   });
 
-  server.tool("get_usage", "Return process-local generation counters, queue length and circuit-breaker state.", {
+  defineTool(server, "get_usage", "Return process-local generation counters, queue length and circuit-breaker state.", {
     taskTraceId: taskTraceIdSchema,
   }, async ({ taskTraceId }) => jsonResult({ taskTraceId, ...jobs.usage() }));
 }

@@ -34,3 +34,22 @@ Changes from Prospect:
 - Limit and error texts are matched only against error banners and the assistant reply, never against the whole page. The user's prompt is on the page too.
 - The final image is detected by `src` stability, and uploaded references are excluded.
 - A circuit breaker rejects new jobs right away, instead of the queue sleeping for an hour.
+
+
+## File downloads (MCP files extension)
+
+`get_file` hands a completed generation to the client as a file download, following the experimental MCP extension `io.modelcontextprotocol/files` (`downloads` in the result `_meta`). It returns the same HMAC-signed `/public-media/` URL that `query_tasks` exposes, with `size`, base64url SHA-256 and `credentials: "omit"`; the URL is not repeated in the result text.
+
+- The file is only offered when the call itself declares `download` in `params._meta["io.modelcontextprotocol/clientCapabilities"]` (MCP revision 2026-07-28 clients). Other clients get a text result saying no file was delivered, pointing to `outputs[].publicUrl`.
+- Claude only transfers files for connectors added from the Connectors Directory whose file hosts Anthropic approved. The host of `PUBLIC_BASE_URL` must be one of them.
+- With remote-mcp-manager only `/mcp` (and `/files/<id>`) is proxied, so `PUBLIC_BASE_URL` must point at a host that serves `/public-media/` directly.
+
+### File uploads
+
+`upload_reference(name, file)` receives an image the user attached in Claude (PNG, JPEG or WebP, up to 20 MiB) and saves it as a named reference that never expires, usable as `reference_images [{reference: "<name>"}]`.
+
+1. First call: the client sends only the file's metadata; the server answers `input_required` with an upload target `$MCP_PUBLIC_URL/files/<random id>` (`PUT`, `credentials: "omit"`).
+2. The client PUTs the bytes there. `UploadStaging` (`src/file-transfer.ts`) accepts exactly the declared size, once, within an hour.
+3. Second call (same arguments + `requestState`): size, digest and image type are checked, the reference is saved and the staged copy deleted.
+
+The server now runs on the MCP TypeScript SDK 2.x (`@modelcontextprotocol/server`) and still answers 2025-era clients statelessly. `MCP_PUBLIC_URL` (falls back to `PUBLIC_BASE_URL`, e.g. `https://host/chatgptimagegen`) must be a host Anthropic approved for the connector; the existing nginx `location /chatgptimagegen/` already forwards `/files/<id>` (no bearer token needed: the id is the credential). `FILE_STAGING_DIR` defaults to `$TMPDIR/mcp-files`.
