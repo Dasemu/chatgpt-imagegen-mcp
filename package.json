@@ -19,7 +19,7 @@
     "test": "MEDIA_DIR=${TMPDIR:-/tmp}/chatgpt-imagegen-mcp-tests-$$ node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "dotenv": "16.6.1",
     "express": "5.2.1",
     "playwright": "1.63.0",

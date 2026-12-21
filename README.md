@@ -44,6 +44,17 @@ npm run dev                 # http://127.0.0.1:8088/mcp
 npm test
 ```
 
+## Deploying with remote-mcp-manager
+
+`nixpacks.toml` (Xvfb + Playwright Chromium) lets [remote-mcp-manager](https://github.com/Dasemu/remote-mcp-manager)
+build and run it, serving the authenticated `https://<your-domain>/mcp/<slug>` URL. Install from this repo's
+URL, set `MCP_SERVER_TOKEN` and `PUBLIC_MEDIA_SIGNING_SECRET`, deploy, and complete the one-time
+chatgpt.com login inside the container's persistent profile (see
+[docs/chatgpt-session.md](docs/chatgpt-session.md)). The manager only proxies the MCP path: the signed
+public-media route and the self-update endpoint are not reachable through it, and the systemd
+update flow does not apply. The supported production setup remains
+[docs/deployment.md](docs/deployment.md).
+
 ## Docs
 
 - [docs/chatgpt-session.md](docs/chatgpt-session.md): logging in, expired sessions, usage limits, UI changes
