@@ -78,7 +78,9 @@ export class FileTransferRefusal extends Error {}
 interface PendingUpload {
   tool: string;
   args: string;
-  size: number;
+  /** undefined: link-based upload of any size up to maxSize */
+  size?: number;
+  maxSize?: number;
   digest?: string;
   expires: number;
   received: boolean;
@@ -132,11 +134,30 @@ export class UploadStaging {
     };
   }
 
+  /** A one-shot upload URL for clients without file transfer support (the caller PUTs the file with curl). */
+  async reserveUpload(maxSize: number) {
+    await this.purge();
+    const id = randomBytes(32).toString("base64url");
+    this.pending.set(id, { tool: "", args: "", maxSize, expires: Date.now() + UPLOAD_TTL_MS, received: false, used: false });
+    const url = `${publicBaseUrlForFiles()}/files/${id}`;
+    return { upload_id: id, upload_url: url, method: "PUT", max_bytes: maxSize, expires_in_seconds: UPLOAD_TTL_MS / 1000, example: `curl -sf -X PUT --data-binary @FILE '${url}'` };
+  }
+
+  /** The staged file of a link-based upload (usable once; delete it when done). */
+  async takeUpload(id: string): Promise<string> {
+    const upload = this.pending.get(id);
+    if (!upload || upload.size !== undefined || upload.used || upload.expires < Date.now()) throw new FileTransferRefusal("Unknown, used or expired upload_id. Call create_upload_url again.");
+    if (!upload.received) throw new FileTransferRefusal("Nothing was uploaded to that URL yet. PUT the file first.");
+    upload.used = true;
+    this.pending.delete(id);
+    return this.pathFor(id);
+  }
+
   /** Second call: check what arrived and return the staged file's path (usable once; delete it when done). */
   async finishUpload(tool: string, args: Record<string, unknown>, requestState: string): Promise<string> {
     const upload = this.pending.get(requestState);
     if (!upload || upload.used || upload.expires < Date.now()) throw new InvalidRequestState();
-    if (upload.tool !== tool || upload.args !== JSON.stringify(sortKeys(args))) throw new InvalidRequestState();
+    if (upload.size === undefined || upload.tool !== tool || upload.args !== JSON.stringify(sortKeys(args))) throw new InvalidRequestState();
     upload.used = true;
     const file = this.pathFor(requestState);
     this.pending.delete(requestState);
@@ -161,14 +182,16 @@ export class UploadStaging {
     const upload = this.pending.get(id);
     if (!upload || upload.received || upload.used || upload.expires < Date.now()) { res.status(404).json({ error: "not_found" }); return; }
     const length = req.get("content-length");
-    if (length !== undefined && length !== String(upload.size)) { res.status(400).json({ error: "size_mismatch" }); return; }
+    const limit = upload.size ?? upload.maxSize ?? 0;
+    if (upload.size !== undefined && length !== undefined && length !== String(upload.size)) { res.status(400).json({ error: "size_mismatch" }); return; }
+    if (upload.size === undefined && length !== undefined && Number(length) > limit) { res.status(413).json({ error: "too_large" }); return; }
     const target = this.pathFor(id);
     const partial = `${target}.part`;
     let written = 0;
-    req.on("data", (chunk: Buffer) => { written += chunk.length; if (written > upload.size) req.destroy(); });
+    req.on("data", (chunk: Buffer) => { written += chunk.length; if (written > limit) req.destroy(); });
     try {
       await pipeline(req, createWriteStream(partial, { mode: 0o600 }));
-      if (written !== upload.size) throw new Error("size_mismatch");
+      if ((upload.size !== undefined && written !== upload.size) || written === 0 || written > limit) throw new Error("size_mismatch");
       await rename(partial, target);
     } catch {
       await unlink(partial).catch(() => undefined);
