@@ -191,11 +191,13 @@ export class JobManager {
     audit("generation_started", { generationId: job.generationId, model: job.model });
     try {
       const outputs = await this.provider.generateImages(job.generationId, job.request);
-      job.status = "COMPLETED"; job.outputs = outputs; job.completedAt = new Date().toISOString(); job.updatedAt = job.completedAt;
-      job.request = undefined;
-      this.session = { loggedIn: true, checkedAt: job.completedAt };
+      const completedAt = new Date().toISOString();
+      const completed: GenerationJob = { ...job, status: "COMPLETED", outputs, completedAt, updatedAt: completedAt, request: undefined };
+      this.session = { loggedIn: true, checkedAt: completedAt };
       this.selfHealer?.recordSuccess();
-      await persistCompletedJob(job);
+      // Persist before publishing the status: pollers treat COMPLETED as "safely on disk".
+      await persistCompletedJob(completed);
+      Object.assign(job, completed);
       audit("generation_completed", { generationId: job.generationId, outputCount: outputs.length, outputBytes: outputs.reduce((sum, output) => sum + output.sizeBytes, 0), durationMs: Date.now() - new Date(job.startedAt).getTime() });
     } catch (error) {
       this.tripCircuit(error);
