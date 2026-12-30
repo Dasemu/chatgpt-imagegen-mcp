@@ -10,7 +10,9 @@ It uses the same submit + poll contract as media-mcp: `generate_image` returns a
 |---|---|
 | `who_am_i` | Model, accepted arguments, delivery options, queue/session state |
 | `generate_image` | Queue a generation (`model: "chatgpt-web"`, `arguments: [{name, value}]`) |
+| `get_file` | Offer a completed generation's files to the client as an MCP file download (`io.modelcontextprotocol/files`); see docs/architecture.md |
 | `query_tasks` | Poll status; `COMPLETED` returns `outputs[]` with `publicUrl`, `downloadUrl`, optional `base64`; `include_image: true` also returns the images as MCP image content for visual checks |
+| `upload_reference` | Save an image the user attached in Claude (MCP file upload) as a named reference that never expires |
 | `save_reference` | Keep an image (a completed generation or a public https URL) under a name that never expires |
 | `list_references` / `delete_reference` | Manage saved references |
 | `check_session` | Verify that the browser profile is logged in |
@@ -43,6 +45,17 @@ npm run login               # log in to chatgpt.com once in the opened window
 npm run dev                 # http://127.0.0.1:8088/mcp
 npm test
 ```
+
+## Deploying with remote-mcp-manager
+
+`nixpacks.toml` (Xvfb + Playwright Chromium) lets [remote-mcp-manager](https://github.com/Dasemu/remote-mcp-manager)
+build and run it, serving the authenticated `https://<your-domain>/mcp/<slug>` URL. Install from this repo's
+URL, set `MCP_SERVER_TOKEN` and `PUBLIC_MEDIA_SIGNING_SECRET`, deploy, and complete the one-time
+chatgpt.com login inside the container's persistent profile (see
+[docs/chatgpt-session.md](docs/chatgpt-session.md)). The manager only proxies the MCP path: the signed
+public-media route and the self-update endpoint are not reachable through it, and the systemd
+update flow does not apply. The supported production setup remains
+[docs/deployment.md](docs/deployment.md).
 
 ## Docs
 
